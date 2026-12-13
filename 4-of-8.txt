@@ -1,0 +1,465 @@
+      return typeof _map[key] != "undefined";
+    };
+    return _this2;
+  };
+  return _this;
+};
+var createDataURL = function(width, height, getPixel) {
+  const gif = gifImage(width, height);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      gif.setPixel(x, y, getPixel(x, y));
+    }
+  }
+  const b = byteArrayOutputStream();
+  gif.write(b);
+  const base64 = base64EncodeOutputStream();
+  const bytes = b.toByteArray();
+  for (let i = 0; i < bytes.length; i += 1) {
+    base64.writeByte(bytes[i]);
+  }
+  base64.flush();
+  return "data:image/gif;base64," + base64;
+};
+var qrcode_default = qrcode;
+var stringToBytes = qrcode.stringToBytes;
+
+// worker/util.js
+var enc = new TextEncoder();
+var PBKDF2_ROUNDS = 1e4;
+function esc(value) {
+  return String(value == null ? "" : value).replace(/[&<>"']/g, (c) => {
+    switch (c) {
+      case "&":
+        return "&amp;";
+      case "<":
+        return "&lt;";
+      case ">":
+        return "&gt;";
+      case '"':
+        return "&quot;";
+      default:
+        return "&#39;";
+    }
+  });
+}
+function round2(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  return Math.round((v + Number.EPSILON) * 100) / 100;
+}
+function money(n) {
+  return round2(n).toFixed(2);
+}
+function now() {
+  return (/* @__PURE__ */ new Date()).toISOString();
+}
+function fmtDate(iso) {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "-";
+  return d.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Kolkata"
+  });
+}
+function byNewest(a, b) {
+  return String(b.createdAt).localeCompare(String(a.createdAt));
+}
+function nextId(data, prefix) {
+  data.counters[prefix] = (data.counters[prefix] || 0) + 1;
+  return prefix + "-" + String(data.counters[prefix]).padStart(4, "0");
+}
+function randomHex(bytes = 16) {
+  const buf = new Uint8Array(bytes);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+function parseCookies(req) {
+  const out = {};
+  const header = req.headers.get("Cookie") || "";
+  for (const part of header.split(";")) {
+    const i = part.indexOf("=");
+    if (i < 1) continue;
+    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function isHttps(req) {
+  return new URL(req.url).protocol === "https:";
+}
+function makeCookie(req, name, value, opts = {}) {
+  let str = name + "=" + encodeURIComponent(value) + "; Path=/; HttpOnly; SameSite=Lax";
+  if (isHttps(req)) str += "; Secure";
+  if (opts.maxAge != null) str += "; Max-Age=" + opts.maxAge;
+  return str;
+}
+function clearCookie(req, name) {
+  return makeCookie(req, name, "", { maxAge: 0 });
+}
+function toB64url(bytes) {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function fromB64url(str) {
+  const b64 = str.replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64 + "=".repeat((4 - b64.length % 4) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function hashPassword(password) {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const bits = await pbkdf2(password, salt);
+  return "pbkdf2$" + PBKDF2_ROUNDS + "$" + toB64url(salt) + "$" + toB64url(bits);
+}
+async function checkPassword(password, stored) {
+  const parts = String(stored || "").split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
+  const rounds = Number(parts[1]) || PBKDF2_ROUNDS;
+  const salt = fromB64url(parts[2]);
+  const expected = fromB64url(parts[3]);
+  const bits = await pbkdf2(password, salt, rounds);
+  if (bits.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < bits.length; i += 1) diff |= bits[i] ^ expected[i];
+  return diff === 0;
+}
+async function pbkdf2(password, salt, rounds = PBKDF2_ROUNDS) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(String(password)), "PBKDF2", false, [
+    "deriveBits"
+  ]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: rounds, hash: "SHA-256" },
+    key,
+    256
+  );
+  return new Uint8Array(bits);
+}
+async function signSession(uid, secret) {
+  const payload = JSON.stringify({ uid, exp: Date.now() + 7 * 24 * 60 * 60 * 1e3 });
+  const body = toB64url(enc.encode(payload));
+  const sig = await hmac(body, secret);
+  return body + "." + sig;
+}
+async function readSession(value, secret) {
+  if (!value || !value.includes(".")) return null;
+  const [body, sig] = value.split(".");
+  const expected = await hmac(body, secret);
+  if (sig !== expected) return null;
+  try {
+    const data = JSON.parse(new TextDecoder().decode(fromB64url(body)));
+    if (!data.uid || !data.exp || data.exp < Date.now()) return null;
+    return data.uid;
+  } catch (err) {
+    return null;
+  }
+}
+async function hmac(text, secret) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign"
+  ]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(text));
+  return toB64url(new Uint8Array(sig));
+}
+function html(body, status = 200, cookies = []) {
+  const headers = new Headers({
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store"
+  });
+  for (const c of cookies) headers.append("Set-Cookie", c);
+  return new Response(body, { status, headers });
+}
+function redirect(location, cookies = []) {
+  const headers = new Headers({ Location: location });
+  for (const c of cookies) headers.append("Set-Cookie", c);
+  return new Response(null, { status: 302, headers });
+}
+function flashCookie(req, type, msg) {
+  const value = JSON.stringify({ type, msg });
+  return makeCookie(req, "kk_flash", value, { maxAge: 60 });
+}
+function readFlash(req) {
+  const raw = parseCookies(req).kk_flash;
+  if (!raw) return null;
+  try {
+    const data = JSON.parse(raw);
+    if (!data || !data.msg) return null;
+    return data;
+  } catch (err) {
+    return null;
+  }
+}
+
+// worker/store.js
+var DEFAULTS = {
+  users: [],
+  buyOrders: [],
+  sellOrders: [],
+  upiAccounts: [],
+  otpRequests: [],
+  sellRequests: [],
+  counters: {},
+  settings: {
+    rate: 109,
+    minBuy: 50,
+    depositAddress: "0x3d294e6c26a5b2ab576fc26103de40e8082cface",
+    network: "BEP20 / BNB Chain",
+    adminEmail: "alommashud546@gmail.com"
+  }
+};
+var ready = false;
+async function loadState(env) {
+  const db = env.DB;
+  if (!db) throw new Error("Database binding DB is missing.");
+  if (!ready) {
+    await db.exec("CREATE TABLE IF NOT EXISTS state (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+    ready = true;
+  }
+  let secretRow = await db.prepare("SELECT v FROM state WHERE k = 'secret'").first();
+  let secret;
+  if (!secretRow) {
+    secret = randomHex(32);
+    await db.prepare("INSERT INTO state (k, v) VALUES ('secret', ?) ON CONFLICT(k) DO NOTHING").bind(secret).run();
+    secretRow = await db.prepare("SELECT v FROM state WHERE k = 'secret'").first();
+  }
+  secret = secretRow.v;
+  const row = await db.prepare("SELECT v FROM state WHERE k = 'db'").first();
+  let data;
+  if (row) {
+    data = JSON.parse(row.v);
+    data = mergeDefaults(data);
+  } else {
+    data = mergeDefaults(null);
+    await seedAdmin(env, data);
+    await saveState(env, data);
+  }
+  return { data, secret };
+}
+async function saveState(env, data) {
+  await env.DB.prepare(
+    "INSERT INTO state (k, v) VALUES ('db', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v"
+  ).bind(JSON.stringify(data)).run();
+}
+function mergeDefaults(stored) {
+  const base = JSON.parse(JSON.stringify(DEFAULTS));
+  if (!stored) return base;
+  for (const key of Object.keys(base)) {
+    if (stored[key] === void 0) stored[key] = base[key];
+  }
+  stored.settings = Object.assign(base.settings, stored.settings || {});
+  return stored;
+}
+async function seedAdmin(env, data) {
+  const password = env.ADMIN_PASSWORD || "Admin@12345";
+  data.users.push({
+    id: "U-0001",
+    email: data.settings.adminEmail.toLowerCase(),
+    passwordHash: await hashPassword(password),
+    role: "admin",
+    emailVerified: true,
+    usdtBalance: 0,
+    frozenBalance: 0,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  data.counters.U = 1;
+}
+
+// worker/views.js
+function shell(o) {
+  const navHtml = o.showNav === false ? "" : `<nav class="tabbar">
+  <a href="/app" class="${o.path === "/app" ? "on" : ""}"><span class="ico">\u25C8</span>Wallet</a>
+  <a href="/buy" class="${(o.path || "").indexOf("/buy") === 0 ? "on" : ""}"><span class="ico">\u2193</span>Buy</a>
+  <a href="/sell" class="${(o.path || "").indexOf("/sell") === 0 ? "on" : ""}"><span class="ico">\u2191</span>Sell</a>
+  <a href="/history" class="${o.path === "/history" ? "on" : ""}"><span class="ico">\u2261</span>History</a>
+  <a href="/support" class="${o.path === "/support" ? "on" : ""}"><span class="ico">\u260E</span>Support</a>
+  ${o.user && o.user.role === "admin" ? '<a href="/admin"><span class="ico">\u2605</span>Admin</a>' : ""}
+</nav>`;
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070d18">
+  <title>${esc(o.title)} \xB7 KK Money</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main class="app">
+${flashHtml(o.flash)}
+${o.body}
+${navHtml}
+</main>
+</body>
+</html>`;
+}
+function flashHtml(flash) {
+  if (!flash || !flash.msg) return "";
+  return `<div class="flash flash-${esc(flash.type || "info")}">${esc(flash.msg)}</div>`;
+}
+function topbar(eyebrow, title, right) {
+  return `<header class="topbar">
+  <div>
+    <p class="eyebrow">${esc(eyebrow)}</p>
+    <h1 class="brand">${title}</h1>
+  </div>
+  ${right || ""}
+</header>`;
+}
+var brandTitle = "KK <span>Money</span>";
+function logoutButton() {
+  return `<form method="post" action="/logout"><button class="icon-btn" type="submit" title="Log out">\u23FB</button></form>`;
+}
+function backButton(href) {
+  return `<a class="icon-btn" href="${href}" title="Back">\u2190</a>`;
+}
+function badge(status) {
+  return `<span class="badge ${esc(status)}">${esc(status)}</span>`;
+}
+function kv(rows) {
+  return `<div class="kv">${rows.map(([k, v]) => `<span>${esc(k)}</span><b>${v}</b>`).join("")}</div>`;
+}
+function landingPage(settings) {
+  return shell({
+    title: "Welcome",
+    showNav: false,
+    body: `
+<section class="hero">
+  <div class="logo">KK</div>
+  <h1 class="brand big">${brandTitle}</h1>
+  <p class="lead">Buy and sell USDT on BEP20 with confirmed payouts.</p>
+  <div class="chip-row center">
+    <span class="chip">${esc(settings.network)}</span>
+    <span class="chip">Min buy ${esc(settings.minBuy)} USDT</span>
+    <span class="chip">\u20B9${esc(settings.rate)} / USDT</span>
+  </div>
+</section>
+<section class="card">
+  <h2>How it works</h2>
+  <ol class="steps">
+    <li><b>Buy</b> \u2014 send USDT to the KK Money address and upload the screenshot and hash.</li>
+    <li><b>Confirm</b> \u2014 our team checks the payment and adds USDT to your wallet.</li>
+    <li><b>Sell</b> \u2014 bind your UPI, turn sell on, and we pay you at \u20B9${esc(settings.rate)} per USDT.</li>
+  </ol>
+</section>
+<div class="stack">
+  <a class="btn primary" href="/register">Create account</a>
+  <a class="btn ghost" href="/login">I already have an account</a>
+</div>
+<p class="foot-note">Sign up with your email and password. No waiting.</p>`
+  });
+}
+function loginPage(o) {
+  return shell({
+    title: "Log in",
+    showNav: false,
+    flash: o.flash,
+    body: `${topbar("Welcome back", brandTitle)}
+<section class="card">
+  <h2>Log in</h2>
+  ${o.error ? `<div class="flash flash-error">${esc(o.error)}</div>` : ""}
+  <form method="post" action="/login" class="form">
+    <label>Email
+      <input type="email" name="email" value="${esc(o.email || "")}" placeholder="you@mail.com" required autocomplete="email">
+    </label>
+    <label>Password
+      <input type="password" name="password" placeholder="Your password" required autocomplete="current-password">
+    </label>
+    <button class="btn primary" type="submit">Log in</button>
+  </form>
+</section>
+<p class="foot-note">New here? <a href="/register">Create an account</a></p>`
+  });
+}
+function registerPage(o) {
+  return shell({
+    title: "Create account",
+    showNav: false,
+    flash: o.flash,
+    body: `${topbar("Get started", brandTitle)}
+<section class="card">
+  <h2>Create account</h2>
+  ${o.error ? `<div class="flash flash-error">${esc(o.error)}</div>` : ""}
+  <form method="post" action="/register" class="form">
+    <label>Email
+      <input type="email" name="email" value="${esc(o.email || "")}" placeholder="you@mail.com" required autocomplete="email">
+    </label>
+    <label>Password
+      <input type="password" name="password" placeholder="At least 6 characters" required minlength="6" autocomplete="new-password">
+    </label>
+    <label>Confirm password
+      <input type="password" name="confirm" placeholder="Repeat password" required minlength="6" autocomplete="new-password">
+    </label>
+    <button class="btn primary" type="submit">Create account</button>
+  </form>
+</section>
+<p class="foot-note">Sign up with your email and password. You can trade at once.</p>`
+  });
+}
+function dashboardPage(o) {
+  const user = o.user;
+  const activity = o.activity || [];
+  const total = Number(user.usdtBalance || 0) + Number(user.frozenBalance || 0);
+  const rows = activity.length ? `<ul class="list">${activity.map(
+    (item) => `<li>
+  <div>
+    <b>${item.kind} ${money(item.amount)} USDT</b>
+    <p class="muted small">${esc(item.id)} \xB7 ${esc(fmtDate(item.createdAt))}</p>
+  </div>
+  ${badge(item.status)}
+</li>`
+  ).join("")}</ul>` : '<p class="muted">No activity yet. Start with a buy.</p>';
+  return shell({
+    title: "Wallet",
+    user,
+    settings: o.settings,
+    path: "/app",
+    flash: o.flash,
+    body: `${topbar("Welcome back", brandTitle, logoutButton())}
+<section class="balance-card">
+  <p class="eyebrow">Available balance</p>
+  <div class="balance">${money(user.usdtBalance)} <span>USDT</span></div>
+  <p class="muted">\u2248 \u20B9${money(Number(user.usdtBalance || 0) * o.settings.rate)} at \u20B9${esc(o.settings.rate)} / USDT</p>
+  ${kv([
+      ["Frozen balance", `${money(user.frozenBalance || 0)} USDT`],
+      ["Total balance", `${money(total)} USDT`]
+    ])}
+  <div class="chip-row">
+    <span class="chip">${esc(o.settings.network)}</span>
+    <span class="chip">Min buy ${esc(o.settings.minBuy)} USDT</span>
+  </div>
+</section>
+<div class="actions">
+  <a class="action buy" href="/buy"><span class="ico">\u2193</span>Buy USDT</a>
+  <a class="action sell" href="/sell"><span class="ico">\u2191</span>Sell USDT</a>
+</div>
+<section class="card">
+  <div class="card-head">
+    <h2>Recent activity</h2>
+    <a class="link" href="/history">All</a>
+  </div>
+  ${rows}
+</section>`
+  });
+}
+function buyPage(o) {
+  return shell({
+    title: "Buy USDT",
+    user: o.user,
+    path: "/buy",
+    flash: o.flash,
+    body: `${topbar("Step 1 of 2", "Buy <span>USDT</span>", backButton("/app"))}
+<section class="card">
+  <h2>How much USDT?</h2>
+  <p class="muted">Minimum ${esc(o.settings.minBuy)} USDT. Network: ${esc(o.settings.network)}.</p>
+  ${o.error ? `<div class="flash flash-error">${esc(o.error)}</div>` : ""}
+  <form method="post" action="/buy" class="form">
+    <label>Amount in USDT
+      <input type="number" name="amount" min="${esc(o.settings.minBuy)}" step="0.01" value="${esc(o.settings.minBuy)}" required>
+    </label>
+    <div class="chip-row">

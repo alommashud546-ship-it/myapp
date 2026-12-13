@@ -1,0 +1,138 @@
+  const user = userById(ctx.data, params.id);
+  const amount = round2(Number(form.get("amount")));
+  if (!user || user.role !== "user") return go("/admin/users", request, "error", "User not found.");
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return go("/admin/users", request, "error", "Enter a valid amount.");
+  }
+  if (amount > Number(user.usdtBalance || 0)) {
+    return go("/admin/users", request, "error", "Amount is more than the available balance.");
+  }
+  user.usdtBalance = round2(Number(user.usdtBalance) - amount);
+  user.frozenBalance = round2(Number(user.frozenBalance || 0) + amount);
+  await saveState(env, ctx.data);
+  return go("/admin/users", request, "success", amount + " USDT moved to frozen for " + user.email + ".");
+});
+route("POST", "/admin/users/:id/release", async ({ request, env, ctx, params, form }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const user = userById(ctx.data, params.id);
+  const amount = round2(Number(form.get("amount")));
+  if (!user || user.role !== "user") return go("/admin/users", request, "error", "User not found.");
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return go("/admin/users", request, "error", "Enter a valid amount.");
+  }
+  if (amount > Number(user.frozenBalance || 0)) {
+    return go("/admin/users", request, "error", "Amount is more than the frozen balance.");
+  }
+  user.frozenBalance = round2(Number(user.frozenBalance) - amount);
+  user.usdtBalance = round2(Number(user.usdtBalance || 0) + amount);
+  await saveState(env, ctx.data);
+  return go("/admin/users", request, "success", amount + " USDT released for " + user.email + ".");
+});
+route("GET", "/admin/settings", async ({ request, ctx }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  return renderPage(
+    request,
+    ctx.flash,
+    adminSettings({ values: ctx.data.settings, flash: ctx.flash })
+  );
+});
+route("POST", "/admin/settings", async ({ request, env, ctx, form }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const s = ctx.data.settings;
+  const rate = round2(Number(form.get("rate")));
+  const minBuy = round2(Number(form.get("minBuy")));
+  const depositAddress = String(form.get("depositAddress") || "").trim();
+  const network = String(form.get("network") || "").trim();
+  const fail = (error) => renderPage(
+    request,
+    ctx.flash,
+    adminSettings({
+      error,
+      values: {
+        rate: form.get("rate"),
+        minBuy: form.get("minBuy"),
+        depositAddress,
+        network
+      },
+      flash: ctx.flash
+    }),
+    400
+  );
+  if (!Number.isFinite(rate) || rate <= 0) return fail("Enter a valid rate.");
+  if (!Number.isFinite(minBuy) || minBuy <= 0) return fail("Enter a valid minimum buy amount.");
+  if (!/^0x[a-fA-F0-9]{40}$/.test(depositAddress)) {
+    return fail("Enter a valid BEP20 address: 0x and 40 hex characters.");
+  }
+  if (!network || network.length > 40) return fail("Enter a network name, up to 40 characters.");
+  s.rate = rate;
+  s.minBuy = minBuy;
+  s.depositAddress = depositAddress;
+  s.network = network;
+  await saveState(env, ctx.data);
+  return go("/admin/settings", request, "success", "Settings saved.");
+});
+var worker_default = {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const pathname = url.pathname.replace(/\/+$/, "") || "/";
+    if (pathname === "/styles.css" || pathname === "/favicon.ico") {
+      if (env.ASSETS) return env.ASSETS.fetch(request);
+    }
+    const match = matchRoute(request.method, pathname);
+    if (!match) {
+      return html(notFoundPage(), 404);
+    }
+    let form = new URLSearchParams();
+    if (request.method === "POST") {
+      try {
+        form = await request.formData();
+      } catch (err) {
+        form = new URLSearchParams();
+      }
+    }
+    try {
+      const { data, secret } = await loadState(env);
+      const cookies = parseCookies(request);
+      const uid = await readSession(cookies.kk_session, secret);
+      const user = uid ? data.users.find((u) => u.id === uid) || null : null;
+      const ctx = { data, secret, user, flash: readFlash(request), cookies };
+      return await match.handler({ request, env, ctx, params: match.params, form, query: url.searchParams });
+    } catch (err) {
+      return html(
+        shell({
+          title: "Error",
+          showNav: false,
+          body: `<section class="card"><h2>Something went wrong</h2><p class="muted">${esc(
+            err && err.message ? err.message : "Try again."
+          )}</p><a class="btn primary" href="/">Go home</a></section>`
+        }),
+        500
+      );
+    }
+  }
+};
+
+// public/styles.css
+var styles_default = ':root {\n  --bg: #070d18;\n  --bg-2: #0c1526;\n  --card: #111c30;\n  --card-2: #16233a;\n  --line: #1f2f4a;\n  --text: #e9eefb;\n  --muted: #8ea1c0;\n  --green: #22c55e;\n  --green-2: #16a34a;\n  --red: #ef4444;\n  --amber: #f59e0b;\n  --blue: #3b82f6;\n  --radius: 18px;\n}\n\n* { box-sizing: border-box; }\n\nhtml, body {\n  margin: 0;\n  padding: 0;\n  background: var(--bg);\n  color: var(--text);\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;\n  -webkit-font-smoothing: antialiased;\n}\n\nbody {\n  background:\n    radial-gradient(900px 500px at 15% -10%, rgba(34, 197, 94, 0.16), transparent 60%),\n    radial-gradient(700px 420px at 100% 0%, rgba(59, 130, 246, 0.14), transparent 55%),\n    var(--bg);\n  min-height: 100vh;\n}\n\n.app {\n  max-width: 480px;\n  margin: 0 auto;\n  padding: 18px 16px 104px;\n}\n\nh1, h2, h3, p { margin: 0; }\n\nh2 { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }\n\na { color: inherit; text-decoration: none; }\n\n.muted { color: var(--muted); font-size: 13.5px; line-height: 1.5; }\n.small { font-size: 12px; }\n.center { text-align: center; }\n.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }\n.break { word-break: break-all; }\n.link { color: var(--green); font-size: 13px; font-weight: 600; }\n\n.eyebrow {\n  font-size: 11px;\n  text-transform: uppercase;\n  letter-spacing: 0.12em;\n  color: var(--muted);\n  font-weight: 600;\n}\n\n.brand {\n  font-size: 22px;\n  font-weight: 750;\n  letter-spacing: -0.02em;\n}\n.brand span { color: var(--green); }\n.brand.big { font-size: 34px; }\n\n.topbar {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 18px;\n}\n\n.icon-btn {\n  width: 40px;\n  height: 40px;\n  display: grid;\n  place-items: center;\n  border-radius: 12px;\n  border: 1px solid var(--line);\n  background: var(--card);\n  color: var(--text);\n  font-size: 16px;\n  cursor: pointer;\n}\n\n/* cards */\n.card {\n  background: linear-gradient(180deg, var(--card), var(--bg-2));\n  border: 1px solid var(--line);\n  border-radius: var(--radius);\n  padding: 18px;\n  margin-bottom: 14px;\n  display: grid;\n  gap: 12px;\n}\n.card.soft { background: var(--card-2); }\n.card-head {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.balance-card {\n  background: linear-gradient(140deg, #12301f, #0d1a2c 60%);\n  border: 1px solid #1d3d2c;\n  border-radius: 22px;\n  padding: 20px;\n  margin-bottom: 14px;\n  display: grid;\n  gap: 8px;\n}\n\n.balance {\n  font-size: 34px;\n  font-weight: 750;\n  letter-spacing: -0.03em;\n  line-height: 1.1;\n}\n.balance span { font-size: 15px; color: var(--muted); font-weight: 600; }\n\n.chip-row { display: flex; flex-wrap: wrap; gap: 8px; }\n.chip-row.center { justify-content: center; }\n.chip {\n  font-size: 11.5px;\n  padding: 6px 10px;\n  border-radius: 999px;\n  border: 1px solid var(--line);\n  background: rgba(255, 255, 255, 0.03);\n  color: var(--muted);\n  font-weight: 600;\n}\n.chip-btn { cursor: pointer; color: var(--text); }\n\n/* actions */\n.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }\n.action {\n  display: grid;\n  gap: 6px;\n  padding: 16px;\n  border-radius: var(--radius);\n  border: 1px solid var(--line);\n  background: var(--card);\n  font-weight: 650;\n  font-size: 14px;\n}\n.action .ico { font-size: 18px; }\n.action.buy { border-color: #1d4d33; background: linear-gradient(160deg, #12301f, #0f1c2c); }\n.action.buy .ico { color: var(--green); }\n.action.sell { border-color: #4a2a1d; background: linear-gradient(160deg, #2c1a14, #0f1c2c); }\n.action.sell .ico { color: var(--amber); }\n\n/* forms */\n.form { display: grid; gap: 12px; }\nlabel {\n  display: grid;\n  gap: 6px;\n  font-size: 12.5px;\n  color: var(--muted);\n  font-weight: 600;\n}\ninput, select {\n  width: 100%;\n  padding: 13px 14px;\n  border-radius: 12px;\n  border: 1px solid var(--line);\n  background: #0a1322;\n  color: var(--text);\n  font-size: 15px;\n  font-family: inherit;\n}\ninput:focus, select:focus {\n  outline: none;\n  border-color: var(--green);\n  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.15);\n}\ninput[type="file"] { padding: 10px; font-size: 13px; }\n\n.btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  width: 100%;\n  padding: 14px 16px;\n  border-radius: 14px;\n  border: 1px solid transparent;\n  font-size: 15px;\n  font-weight: 650;\n  font-family: inherit;\n  cursor: pointer;\n  text-align: center;\n}\n.btn.primary { background: linear-gradient(180deg, var(--green), var(--green-2)); color: #04140a; }\n.btn.ghost { background: var(--card); border-color: var(--line); color: var(--text); }\n.btn.danger { background: rgba(239, 68, 68, 0.14); border-color: #5b2323; color: #ffb4b4; }\n.btn.small-btn { width: auto; padding: 10px 16px; font-size: 13px; border-radius: 11px; }\n.btn:active { transform: translateY(1px); }\n\n.stack { display: grid; gap: 10px; }\n.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }\n.row form { flex: 0 0 auto; }\n.code-input { flex: 1 1 120px; width: auto; }\n\n/* lists */\n.list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }\n.list li {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding-bottom: 12px;\n  border-bottom: 1px solid var(--line);\n}\n.list li:last-child { border-bottom: none; padding-bottom: 0; }\n.list b { font-size: 14px; font-weight: 650; }\n\n.badge {\n  font-size: 10.5px;\n  font-weight: 700;\n  text-transform: uppercase;\n  letter-spacing: 0.06em;\n  padding: 5px 9px;\n  border-radius: 999px;\n  border: 1px solid var(--line);\n  color: var(--muted);\n  white-space: nowrap;\n}\n.badge.pending, .badge.requested, .badge.sent { color: #fcd34d; border-color: #5a4413; background: rgba(245, 158, 11, 0.1); }\n.badge.success, .badge.verified, .badge.bound { color: #86efac; border-color: #1d4d33; background: rgba(34, 197, 94, 0.12); }\n.badge.failed, .badge.rejected { color: #fca5a5; border-color: #5b2323; background: rgba(239, 68, 68, 0.12); }\n\n/* flash */\n.flash {\n  padding: 12px 14px;\n  border-radius: 12px;\n  font-size: 13px;\n  margin-bottom: 14px;\n  border: 1px solid var(--line);\n  background: var(--card);\n  line-height: 1.45;\n}\n.flash-error { border-color: #5b2323; background: rgba(239, 68, 68, 0.12); color: #ffc9c9; }\n.flash-success { border-color: #1d4d33; background: rgba(34, 197, 94, 0.12); color: #b6f5c9; }\n.flash-info { border-color: #1e3a5f; background: rgba(59, 130, 246, 0.12); color: #c3dcff; }\n.flash-warn { border-color: #5a4413; background: rgba(245, 158, 11, 0.12); color: #ffe1a8; }\n\n.notice {\n  padding: 12px 14px;\n  border-radius: 12px;\n  border: 1px dashed var(--line);\n  color: var(--muted);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n/* key value */\n.kv {\n  display: grid;\n  grid-template-columns: auto 1fr;\n  gap: 8px 14px;\n  font-size: 13px;\n  align-items: baseline;\n}\n.kv span { color: var(--muted); }\n.kv b { text-align: right; font-weight: 600; }\n\n/* buy pay */\n.qr-wrap {\n  display: grid;\n  place-items: center;\n  padding: 12px;\n  background: #fff;\n  border-radius: 16px;\n  width: fit-content;\n  margin: 4px auto;\n}\n.qr-wrap img { display: block; border-radius: 8px; }\n.address {\n  display: block;\n  padding: 12px;\n  border-radius: 12px;\n  background: #0a1322;\n  border: 1px solid var(--line);\n  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: 12px;\n  word-break: break-all;\n  line-height: 1.5;\n}\n\n/* admin */\n.admintabs {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n  padding-bottom: 10px;\n  margin-bottom: 14px;\n}\n.admintabs a {\n  padding: 8px 13px;\n  border-radius: 999px;\n  border: 1px solid var(--line);\n  background: var(--card);\n  font-size: 12.5px;\n  font-weight: 600;\n  color: var(--muted);\n  white-space: nowrap;\n}\n.admintabs a.on { background: var(--green); border-color: var(--green); color: #04140a; }\n\n.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }\n.stat {\n  background: var(--card);\n  border: 1px solid var(--line);\n  border-radius: 14px;\n  padding: 14px;\n  display: grid;\n  gap: 6px;\n}\n.stat b { font-size: 22px; font-weight: 750; letter-spacing: -0.02em; }\n\n.order {\n  border: 1px solid var(--line);\n  border-radius: 14px;\n  padding: 14px;\n  display: grid;\n  gap: 12px;\n  background: rgba(255, 255, 255, 0.015);\n}\n.order + .order { margin-top: 12px; }\n\n.proof {\n  display: block;\n  border-radius: 12px;\n  overflow: hidden;\n  border: 1px solid var(--line);\n  background: #0a1322;\n}\n.proof img { display: block; width: 100%; max-height: 260px; object-fit: cover; }\n\n/* landing */\n.hero { text-align: center; padding: 26px 0 18px; display: grid; gap: 12px; justify-items: center; }\n.logo {\n  width: 62px;\n  height: 62px;\n  border-radius: 20px;\n  display: grid;\n  place-items: center;\n  font-weight: 800;\n  font-size: 22px;\n  color: #04140a;\n  background: linear-gradient(160deg, var(--green), #0ea5a0);\n  box-shadow: 0 12px 30px rgba(34, 197, 94, 0.25);\n}\n.lead { color: var(--muted); font-size: 14.5px; line-height: 1.55; max-width: 320px; }\n\n.steps { margin: 0; padding-left: 18px; display: grid; gap: 10px; color: var(--muted); font-size: 13.5px; line-height: 1.55; }\n.steps b { color: var(--text); }\n\n.foot-note { text-align: center; color: var(--muted); font-size: 12.5px; margin-top: 16px; }\n.foot-note a { color: var(--green); font-weight: 600; }\n\n/* bottom nav */\n.tabbar {\n  position: fixed;\n  left: 50%;\n  transform: translateX(-50%);\n  bottom: 14px;\n  width: min(448px, calc(100% - 24px));\n  display: flex;\n  justify-content: space-around;\n  gap: 4px;\n  padding: 8px;\n  border-radius: 20px;\n  border: 1px solid var(--line);\n  background: rgba(13, 21, 38, 0.92);\n  backdrop-filter: blur(14px);\n  z-index: 20;\n}\n.tabbar a {\n  flex: 1;\n  display: grid;\n  justify-items: center;\n  gap: 3px;\n  padding: 7px 4px;\n  border-radius: 14px;\n  font-size: 10.5px;\n  font-weight: 600;\n  color: var(--muted);\n}\n.tabbar a .ico { font-size: 16px; line-height: 1; }\n.tabbar a.on { color: var(--green); background: rgba(34, 197, 94, 0.1); }\n';
+
+// build/entry.js
+var entry_default = {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname === "/styles.css") {
+      return new Response(styles_default, {
+        headers: {
+          "content-type": "text/css; charset=utf-8",
+          "cache-control": "public, max-age=3600"
+        }
+      });
+    }
+    return worker_default.fetch(request, env, ctx);
+  }
+};
+export {
+  entry_default as default
+};

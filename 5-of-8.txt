@@ -1,0 +1,446 @@
+      ${[50, 100, 250, 500].map((v) => `<button class="chip chip-btn" type="button" data-amount="${v}">${v}</button>`).join("")}
+    </div>
+    <button class="btn primary" type="submit">Continue</button>
+  </form>
+</section>
+<section class="card soft">
+  <h2>Rate</h2>
+  <p class="muted">1 USDT = \u20B9${esc(o.settings.rate)}. Your USDT is added after the payment check.</p>
+</section>
+<script>
+  document.querySelectorAll('[data-amount]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelector('input[name="amount"]').value = btn.dataset.amount;
+    });
+  });
+<\/script>`
+  });
+}
+function buyPayPage(o) {
+  const address = o.settings.depositAddress;
+  return shell({
+    title: "Send USDT",
+    user: o.user,
+    path: "/buy",
+    flash: o.flash,
+    body: `${topbar("Step 2 of 2", "Send <span>USDT</span>", backButton("/buy"))}
+<section class="card center">
+  <p class="eyebrow">Send exactly</p>
+  <div class="balance">${money(o.amount)} <span>USDT</span></div>
+  <p class="muted">\u2248 \u20B9${money(Number(o.amount) * o.settings.rate)} \xB7 ${esc(o.settings.network)}</p>
+  <div class="qr-wrap">${o.qr}</div>
+  <p class="eyebrow">Address</p>
+  <code class="address" id="address">${esc(address)}</code>
+  <button class="btn ghost small-btn" type="button" id="copyBtn">Copy address</button>
+</section>
+<section class="card">
+  <h2>Payment proof</h2>
+  <p class="muted">Add the payment photo and the hash, then submit. We shrink big photos for you.</p>
+  <form method="post" action="/buy/order" enctype="multipart/form-data" class="form" id="proofForm">
+    <input type="hidden" name="amount" value="${esc(o.amount)}">
+    <label>Payment photo
+      <input type="file" name="screenshot" accept="image/*" required>
+    </label>
+    <label>Transaction hash
+      <input type="text" name="txHash" placeholder="0x..." minlength="10" required>
+    </label>
+    <p class="muted small" id="proofStatus" hidden>Uploading the photo. Wait.</p>
+    <button class="btn primary" type="submit" id="proofBtn">Submit for confirmation</button>
+  </form>
+</section>
+<script>
+  var copyBtn = document.getElementById('copyBtn');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', function () {
+      var text = document.getElementById('address').textContent.trim();
+      navigator.clipboard.writeText(text).then(function () { copyBtn.textContent = 'Copied'; });
+    });
+  }
+  (function () {
+    var form = document.getElementById('proofForm');
+    if (!form || !window.fetch || !window.FormData) return;
+    var btn = document.getElementById('proofBtn');
+    var fileInput = form.querySelector('input[name="screenshot"]');
+    var statusEl = document.getElementById('proofStatus');
+
+    function shrink(file) {
+      return new Promise(function (resolve) {
+        var original = { data: file, name: file.name || 'proof.jpg' };
+        if (file.type.indexOf('image/') !== 0 || file.type.indexOf('gif') >= 0 || file.size < 700000) {
+          return resolve(original);
+        }
+        var url = URL.createObjectURL(file);
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var max = 1400;
+            var scale = Math.min(1, max / Math.max(img.width, img.height));
+            var canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob(function (blob) {
+              URL.revokeObjectURL(url);
+              if (!blob || blob.size >= file.size) return resolve(original);
+              resolve({ data: blob, name: 'proof.jpg' });
+            }, 'image/jpeg', 0.8);
+          } catch (err) {
+            URL.revokeObjectURL(url);
+            resolve(original);
+          }
+        };
+        img.onerror = function () {
+          URL.revokeObjectURL(url);
+          resolve(original);
+        };
+        img.src = url;
+      });
+    }
+
+    function reset() {
+      form.removeAttribute('data-sending');
+      btn.disabled = false;
+      if (statusEl) statusEl.hidden = true;
+    }
+
+    form.addEventListener('submit', function (event) {
+      if (form.getAttribute('data-sending') === '1') return;
+      event.preventDefault();
+      form.setAttribute('data-sending', '1');
+      btn.disabled = true;
+      if (statusEl) statusEl.hidden = false;
+      var file = fileInput.files[0];
+      shrink(file)
+        .then(function (out) {
+          var payload = new FormData();
+          payload.append('amount', form.querySelector('input[name="amount"]').value);
+          payload.append('txHash', form.querySelector('input[name="txHash"]').value);
+          payload.append('screenshot', out.data, out.name);
+          return fetch('/buy/order', { method: 'POST', body: payload, credentials: 'same-origin' });
+        })
+        .then(function (res) {
+          if (res.redirected) {
+            window.location.href = res.url;
+            return;
+          }
+          reset();
+          alert('Upload failed. Check your network and try again.');
+        })
+        .catch(function () {
+          reset();
+          alert('Upload failed. Check your network and try again.');
+        });
+    });
+  })();
+<\/script>`
+  });
+}
+var APPS = ["PhonePe", "Navi", "Mobikwik", "Paytm Business", "BharatPe Business"];
+function sellPage(o) {
+  const upi = o.upi;
+  let body = "";
+  const bindForm = `<section class="card">
+  <h2>Bind your UPI</h2>
+  <p class="muted">Choose your app, add the mobile number and the UPI ID. We send the OTP.</p>
+  <form method="post" action="/sell/bind" class="form">
+    <label>UPI app
+      <select name="app" required>
+        ${APPS.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join("")}
+      </select>
+    </label>
+    <label>Mobile number
+      <input type="tel" name="mobile" inputmode="numeric" maxlength="10" pattern="[6-9][0-9]{9}" placeholder="10 digit number" required>
+    </label>
+    <label>UPI ID
+      <input type="text" name="upiId" placeholder="name@bank" required>
+    </label>
+    <button class="btn primary" type="submit">Send OTP request</button>
+  </form>
+</section>`;
+  if (o.state === "failed") {
+    body = `<section class="card">
+  <h2>OTP check failed</h2>
+  <div class="flash flash-error">The OTP check did not pass. Bind your UPI again.</div>
+  ${kv([
+      ["App", esc(upi.app)],
+      ["Mobile", esc(upi.mobile)],
+      ["UPI ID", esc(upi.upiId)]
+    ])}
+</section>` + bindForm;
+  } else if (o.state === "bind") {
+    body = bindForm;
+  } else if (o.state === "otp") {
+    const sent = o.otp && o.otp.status === "sent";
+    body = `<section class="card">
+  <h2>OTP check</h2>
+  ${kv([
+      ["App", esc(upi.app)],
+      ["Mobile", esc(upi.mobile)],
+      ["UPI ID", esc(upi.upiId)]
+    ])}
+  ${sent ? `<p class="muted">Enter any 4 to 8 digits. Then wait for approval.</p>
+  <form method="post" action="/sell/otp/verify" class="form">
+    <label>OTP number
+      <input type="text" name="code" inputmode="numeric" minlength="4" maxlength="8" pattern="[0-9]{4,8}" placeholder="4 to 8 digits" required>
+    </label>
+    <button class="btn primary" type="submit">Verify OTP</button>
+  </form>` : `<div class="notice">OTP request sent. Please wait.</div>
+  <form method="post" action="/sell/otp/request">
+    <button class="btn ghost" type="submit">Request OTP again</button>
+  </form>`}
+</section>`;
+  } else if (o.state === "wait-approval") {
+    body = `<section class="card">
+  <h2>OTP verified</h2>
+  <div class="notice">Wait for your UPI bind approval.</div>
+  ${kv([
+      ["App", esc(upi.app)],
+      ["Mobile", esc(upi.mobile)],
+      ["UPI ID", esc(upi.upiId)],
+      ["Status", "Pending approval"]
+    ])}
+</section>`;
+  } else {
+    const orders = o.orders || [];
+    body = `<section class="card">
+  <div class="card-head">
+    <h2>Bound UPI</h2>
+    <span class="badge success">bound</span>
+  </div>
+  ${kv([
+      ["App", esc(upi.app)],
+      ["Mobile", esc(upi.mobile)],
+      ["UPI ID", esc(upi.upiId)]
+    ])}
+  <form method="post" action="/sell/upi/remove">
+    <button class="btn danger" type="submit">Remove UPI</button>
+  </form>
+  <p class="muted small">Remove it to bind a new UPI. Sell turns off.</p>
+</section>
+<section class="card">
+  <h2>Sell switch</h2>
+  <p class="muted">Turn sell on and we place your sell. Payout is \u20B9${esc(o.settings.rate)} per USDT.</p>
+  ${kv([
+      ["Available", money(o.user.usdtBalance) + " USDT"],
+      ["Frozen", money(o.user.frozenBalance || 0) + " USDT"],
+      ["Sell state", upi.sellEnabled ? "On" : "Off"]
+    ])}
+  ${o.sellRequest ? '<div class="notice">Sell request sent. We will place your sell.</div>' : ""}
+  <form method="post" action="/sell/toggle">
+    <button class="btn ${upi.sellEnabled ? "danger" : "primary"}" type="submit">${upi.sellEnabled ? "Turn sell off" : "Turn sell on"}</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Sell orders</h2>
+  ${orders.length ? `<ul class="list">${orders.map(
+      (od) => `<li>
+  <div>
+    <b>${money(od.usdtAmount)} USDT</b>
+    <p class="muted small">\u20B9${money(od.inrAmount)} \xB7 ${esc(od.id)} \xB7 ${esc(fmtDate(od.createdAt))}</p>
+  </div>
+  ${badge(od.status)}
+</li>`
+    ).join("")}</ul>` : '<p class="muted">No sell orders yet.</p>'}
+</section>`;
+  }
+  return shell({
+    title: "Sell USDT",
+    user: o.user,
+    settings: o.settings,
+    path: "/sell",
+    flash: o.flash,
+    body: `${topbar("Sell USDT", "Sell <span>USDT</span>", backButton("/app"))}${body}`
+  });
+}
+function historyPage(o) {
+  const items = o.items || [];
+  return shell({
+    title: "History",
+    user: o.user,
+    path: "/history",
+    flash: o.flash,
+    body: `${topbar("All orders", "History", backButton("/app"))}
+<section class="card">
+  ${items.length ? `<ul class="list">${items.map(
+      (item) => `<li>
+  <div>
+    <b>${item.kind} ${money(item.amount)} USDT</b>
+    <p class="muted small">\u20B9${money(item.inr)} \xB7 ${esc(item.id)} \xB7 ${esc(fmtDate(item.createdAt))}</p>
+  </div>
+  ${badge(item.status)}
+</li>`
+    ).join("")}</ul>` : '<p class="muted">No orders yet.</p>'}
+</section>`
+  });
+}
+function supportPage(o) {
+  return shell({
+    title: "Support",
+    user: o.user,
+    path: "/support",
+    flash: o.flash,
+    body: `${topbar("Customer service", "Support", backButton("/app"))}
+<section class="card center">
+  <div class="logo">\u2708</div>
+  <h2>Chat on Telegram</h2>
+  <p class="muted">Ask about a buy, a sell, OTP or your balance. Our team replies on Telegram.</p>
+  <code class="address">@kkmoneysupport</code>
+  <a class="btn primary" href="https://t.me/kkmoneysupport" target="_blank" rel="noopener">Open Telegram</a>
+</section>
+<section class="card">
+  <h2>Before you message</h2>
+  <ul class="steps">
+    <li>Keep your order ID ready, like BUY-0001 or SELL-0001.</li>
+    <li>For a buy, keep the transaction hash ready.</li>
+    <li>Never share your password with anyone.</li>
+  </ul>
+</section>`
+  });
+}
+function notFoundPage() {
+  return shell({
+    title: "Not found",
+    showNav: false,
+    body: `<section class="card center">
+  <h1 class="brand big">404</h1>
+  <p class="muted">This page does not exist.</p>
+  <a class="btn primary" href="/">Go home</a>
+</section>`
+  });
+}
+
+// worker/admin-views.js
+var TABS = [
+  ["/admin", "Home"],
+  ["/admin/buy", "Buy"],
+  ["/admin/otp", "OTP"],
+  ["/admin/upi", "UPI"],
+  ["/admin/sell", "Sell"],
+  ["/admin/settings", "Settings"],
+  ["/admin/users", "Users"]
+];
+function adminShell(o) {
+  const tabs = `<nav class="admintabs">${TABS.map(
+    ([href, label]) => `<a href="${href}" class="${o.path === href ? "on" : ""}">${label}</a>`
+  ).join("")}</nav>`;
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070d18">
+  <title>${esc(o.title)} \xB7 KK Money</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main class="app">
+${topbar(
+    "Admin panel",
+    "KK <span>Money</span>",
+    '<form method="post" action="/logout"><button class="icon-btn" type="submit" title="Log out">\u23FB</button></form>'
+  )}
+${tabs}
+${flashHtml(o.flash)}
+${o.body}
+</main>
+</body>
+</html>`;
+}
+function badge2(status) {
+  return `<span class="badge ${esc(status)}">${esc(status)}</span>`;
+}
+function kv2(rows) {
+  return `<div class="kv">${rows.map(([k, v]) => `<span>${esc(k)}</span><b>${v}</b>`).join("")}</div>`;
+}
+function emailOf(users, id) {
+  return esc(users[id] || id);
+}
+function adminDashboard(o) {
+  const s = o.stats;
+  const stat = (label, value) => `<div class="stat"><p class="eyebrow">${esc(label)}</p><b>${value}</b></div>`;
+  return adminShell({
+    title: "Admin",
+    path: "/admin",
+    flash: o.flash,
+    body: `<section class="grid2">
+  ${stat("Users", s.users)}
+  ${stat("USDT held", money(s.totalUsdt))}
+  ${stat("Frozen", money(s.totalFrozen))}
+  ${stat("Buy pending", s.pendingBuys)}
+  ${stat("OTP requests", s.otpRequests)}
+  ${stat("UPI to approve", s.pendingUpi)}
+  ${stat("Sell requests", s.sellRequests)}
+  ${stat("Sell pending", s.pendingSells)}
+</section>
+<section class="card">
+  <h2>Quick actions</h2>
+  <div class="stack">
+    <a class="btn ghost" href="/admin/buy">Check buy payments</a>
+    <a class="btn ghost" href="/admin/otp">Send OTP</a>
+    <a class="btn ghost" href="/admin/upi">Approve UPI binds</a>
+    <a class="btn ghost" href="/admin/sell">Place a sell</a>
+  </div>
+</section>
+<section class="card soft">
+  <div class="card-head">
+    <h2>Settings</h2>
+    <a class="link" href="/admin/settings">Change</a>
+  </div>
+  ${kv2([
+      ["Deposit address", `<span class="mono break">${esc(o.settings.depositAddress)}</span>`],
+      ["Network", esc(o.settings.network)],
+      ["Rate", "\u20B9" + esc(o.settings.rate) + " / USDT"],
+      ["Min buy", esc(o.settings.minBuy) + " USDT"]
+    ])}
+</section>`
+  });
+}
+function adminBuy(o) {
+  const orders = o.orders || [];
+  const body = orders.length ? orders.map(
+    (od) => `<article class="order">
+  <div class="card-head">
+    <div>
+      <b>${money(od.usdtAmount)} USDT</b>
+      <p class="muted small">${esc(od.id)} \xB7 ${emailOf(o.users, od.userId)} \xB7 ${esc(fmtDate(od.createdAt))}</p>
+    </div>
+    ${badge2(od.status)}
+  </div>
+  ${kv2([
+      ["INR value", "\u20B9" + money(od.inrAmount)],
+      ["Hash", `<span class="mono break">${esc(od.txHash)}</span>`]
+    ])}
+  <a class="proof" href="/uploads/${esc(od.screenshot)}" target="_blank" rel="noopener">
+    <img src="/uploads/${esc(od.screenshot)}" alt="Payment proof">
+  </a>
+  ${od.status === "pending" ? `<div class="row">
+    <form method="post" action="/admin/buy/${esc(od.id)}/success">
+      <button class="btn primary small-btn" type="submit">Success</button>
+    </form>
+    <form method="post" action="/admin/buy/${esc(od.id)}/reject">
+      <button class="btn danger small-btn" type="submit">Reject</button>
+    </form>
+  </div>` : ""}
+</article>`
+  ).join("") : '<p class="muted">No buy orders yet.</p>';
+  return adminShell({
+    title: "Buy orders",
+    path: "/admin/buy",
+    flash: o.flash,
+    body: `<section class="card">
+  <h2>Buy orders</h2>
+  <p class="muted">Check the screenshot and the hash. Success adds USDT to the user wallet.</p>
+  ${body}
+</section>`
+  });
+}
+function adminUsers(o) {
+  const users = o.users || [];
+  const body = users.length ? users.map(
+    (u) => `<article class="order">
+  <div class="card-head">
+    <div>
+      <b>${esc(u.email)}</b>
+      <p class="muted small">${esc(u.id)} \xB7 joined ${esc(fmtDate(u.createdAt))}</p>
+    </div>
+    <span class="badge success">active</span>

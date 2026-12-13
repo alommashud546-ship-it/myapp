@@ -1,0 +1,434 @@
+  });
+  const rate = ctx.data.settings.rate;
+  ctx.data.buyOrders.push({
+    id: nextId(ctx.data, "BUY"),
+    userId: ctx.user.id,
+    usdtAmount: amount,
+    inrAmount: round2(amount * rate),
+    txHash,
+    screenshot: key,
+    status: "pending",
+    createdAt: now()
+  });
+  await saveState(env, ctx.data);
+  return go("/history", request, "info", "Payment proof sent. We will confirm your USDT.");
+});
+route("GET", "/sell", async ({ request, ctx }) => {
+  if (!ctx.user) return redirect("/login");
+  const data = ctx.data;
+  const upi = userUpi(data, ctx.user.id);
+  let state = "bind";
+  let otp = null;
+  if (upi) {
+    if (upi.status === "bound") state = "bound";
+    else if (upi.otpVerified) state = "wait-approval";
+    else {
+      otp = data.otpRequests.filter((o) => o.upiAccountId === upi.id && o.status !== "verified" && o.status !== "failed").sort(byNewest)[0] || null;
+      state = upi.status === "failed" ? "failed" : otp ? "otp" : "bind";
+    }
+  }
+  const sellRequest = data.sellRequests.filter((s) => s.userId === ctx.user.id && s.status === "requested").sort(byNewest)[0] || null;
+  return renderPage(
+    request,
+    ctx.flash,
+    sellPage({
+      user: ctx.user,
+      settings: data.settings,
+      state,
+      upi,
+      otp,
+      sellRequest,
+      orders: data.sellOrders.filter((o) => o.userId === ctx.user.id).sort(byNewest),
+      flash: ctx.flash
+    })
+  );
+});
+route("POST", "/sell/bind", async ({ request, env, ctx, form }) => {
+  if (!ctx.user) return redirect("/login");
+  const data = ctx.data;
+  const existing = userUpi(data, ctx.user.id);
+  if (existing && existing.status === "bound") {
+    return go("/sell", request, "warn", "Your UPI is already bound.");
+  }
+  const app = String(form.get("app") || "");
+  const mobile = String(form.get("mobile") || "").replace(/\D/g, "");
+  const upiId = String(form.get("upiId") || "").trim().toLowerCase();
+  if (!["PhonePe", "Navi", "Mobikwik", "Paytm Business", "BharatPe Business"].includes(app)) {
+    return go("/sell", request, "error", "Choose a UPI app.");
+  }
+  if (!/^[6-9]\d{9}$/.test(mobile)) {
+    return go("/sell", request, "error", "Enter a valid 10 digit mobile number.");
+  }
+  if (!/^[\w.\-]{2,}@[a-z]{2,}$/.test(upiId)) {
+    return go("/sell", request, "error", "Enter a valid UPI ID, like name@bank.");
+  }
+  let upi = existing;
+  if (!upi) {
+    upi = {
+      id: nextId(data, "UPI"),
+      userId: ctx.user.id,
+      app,
+      mobile,
+      upiId,
+      otpVerified: false,
+      status: "pending",
+      sellEnabled: false,
+      createdAt: now()
+    };
+    data.upiAccounts.push(upi);
+  } else {
+    upi.app = app;
+    upi.mobile = mobile;
+    upi.upiId = upiId;
+    upi.otpVerified = false;
+    upi.status = "pending";
+    upi.sellEnabled = false;
+    upi.userCode = null;
+  }
+  data.otpRequests.push({
+    id: nextId(data, "OTP"),
+    userId: ctx.user.id,
+    upiAccountId: upi.id,
+    mobile,
+    app,
+    code: null,
+    status: "requested",
+    createdAt: now()
+  });
+  await saveState(env, data);
+  return go("/sell", request, "info", "OTP request sent. Please wait.");
+});
+route("POST", "/sell/otp/request", async ({ request, env, ctx }) => {
+  if (!ctx.user) return redirect("/login");
+  const data = ctx.data;
+  const upi = userUpi(data, ctx.user.id);
+  if (!upi || upi.status === "bound") return redirect("/sell");
+  data.otpRequests.push({
+    id: nextId(data, "OTP"),
+    userId: ctx.user.id,
+    upiAccountId: upi.id,
+    mobile: upi.mobile,
+    app: upi.app,
+    code: null,
+    status: "requested",
+    createdAt: now()
+  });
+  await saveState(env, data);
+  return go("/sell", request, "info", "New OTP request sent. Please wait.");
+});
+route("POST", "/sell/otp/verify", async ({ request, env, ctx, form }) => {
+  if (!ctx.user) return redirect("/login");
+  const data = ctx.data;
+  const upi = userUpi(data, ctx.user.id);
+  if (!upi) return redirect("/sell");
+  const code = String(form.get("code") || "").replace(/\D/g, "");
+  if (!/^\d{4,8}$/.test(code)) {
+    return go("/sell", request, "error", "Enter the OTP number. It has 4 to 8 digits.");
+  }
+  const otp = data.otpRequests.filter((o) => o.upiAccountId === upi.id && o.status !== "verified" && o.status !== "failed").sort(byNewest)[0] || null;
+  if (!otp) return go("/sell", request, "warn", "Send the OTP request again.");
+  otp.status = "verified";
+  otp.userCode = code;
+  upi.otpVerified = true;
+  upi.userCode = code;
+  await saveState(env, data);
+  return go("/sell", request, "success", "OTP verified. Wait for approval.");
+});
+route("POST", "/sell/upi/remove", async ({ request, env, ctx }) => {
+  if (!ctx.user) return redirect("/login");
+  const data = ctx.data;
+  const upi = userUpi(data, ctx.user.id);
+  if (!upi) return redirect("/sell");
+  upi.status = "removed";
+  upi.otpVerified = false;
+  upi.sellEnabled = false;
+  upi.userCode = null;
+  data.otpRequests.forEach((o) => {
+    if (o.upiAccountId === upi.id && o.status !== "verified") o.status = "failed";
+  });
+  data.sellRequests.forEach((s) => {
+    if (s.userId === ctx.user.id && s.status === "requested") s.status = "cancelled";
+  });
+  await saveState(env, data);
+  return go("/sell", request, "success", "UPI removed. Bind a new UPI.");
+});
+route("POST", "/sell/toggle", async ({ request, env, ctx }) => {
+  if (!ctx.user) return redirect("/login");
+  const data = ctx.data;
+  const upi = userUpi(data, ctx.user.id);
+  if (!upi || upi.status !== "bound") return go("/sell", request, "warn", "Bind your UPI first.");
+  if (!upi.sellEnabled) {
+    upi.sellEnabled = true;
+    data.sellRequests.push({
+      id: nextId(data, "SREQ"),
+      userId: ctx.user.id,
+      status: "requested",
+      createdAt: now()
+    });
+    await saveState(env, data);
+    return go("/sell", request, "info", "Sell is on. We will place your sell.");
+  }
+  upi.sellEnabled = false;
+  data.sellRequests.filter((s) => s.userId === ctx.user.id && s.status === "requested").forEach((s) => {
+    s.status = "cancelled";
+  });
+  await saveState(env, data);
+  return go("/sell", request, "info", "Sell is off.");
+});
+route("GET", "/uploads/:key", async ({ env, params }) => {
+  const object = await env.FILES.get(params.key);
+  if (!object) return new Response("Not found", { status: 404 });
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  headers.set("Cache-Control", "public, max-age=3600");
+  return new Response(object.body, { headers });
+});
+async function guardAdmin(request, ctx) {
+  if (!ctx.user || ctx.user.role !== "admin") {
+    return renderPage(request, ctx.flash, notFoundPage(), 404);
+  }
+  return null;
+}
+route("GET", "/admin", async ({ request, ctx }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const data = ctx.data;
+  const customers = customerUsers(data);
+  return renderPage(
+    request,
+    ctx.flash,
+    adminDashboard({
+      settings: data.settings,
+      flash: ctx.flash,
+      stats: {
+        users: customers.length,
+        totalUsdt: customers.reduce((s, u) => s + Number(u.usdtBalance || 0), 0),
+        totalFrozen: customers.reduce((s, u) => s + Number(u.frozenBalance || 0), 0),
+        pendingBuys: data.buyOrders.filter((o) => o.status === "pending").length,
+        otpRequests: data.otpRequests.filter((o) => o.status === "requested").length,
+        pendingUpi: data.upiAccounts.filter((u) => u.status === "pending" && u.otpVerified).length,
+        sellRequests: data.sellRequests.filter((s) => s.status === "requested").length,
+        pendingSells: data.sellOrders.filter((o) => o.status === "pending").length
+      }
+    })
+  );
+});
+route("GET", "/admin/buy", async ({ request, ctx }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  return renderPage(
+    request,
+    ctx.flash,
+    adminBuy({
+      orders: ctx.data.buyOrders.slice().sort(byNewest),
+      users: emailMap(ctx.data),
+      flash: ctx.flash
+    })
+  );
+});
+route("POST", "/admin/buy/:id/success", async ({ request, env, ctx, params }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const order = ctx.data.buyOrders.find((o) => o.id === params.id);
+  if (order && order.status === "pending") {
+    const user = userById(ctx.data, order.userId);
+    if (user) {
+      user.usdtBalance = round2(Number(user.usdtBalance || 0) + Number(order.usdtAmount));
+      order.status = "success";
+      order.decidedAt = now();
+      await saveState(env, ctx.data);
+      return go("/admin/buy", request, "success", order.usdtAmount + " USDT added to " + user.email + ".");
+    }
+  }
+  return redirect("/admin/buy");
+});
+route("POST", "/admin/buy/:id/reject", async ({ request, env, ctx, params }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const order = ctx.data.buyOrders.find((o) => o.id === params.id);
+  if (order && order.status === "pending") {
+    order.status = "rejected";
+    order.decidedAt = now();
+    await saveState(env, ctx.data);
+    return go("/admin/buy", request, "warn", "Buy order " + order.id + " rejected.");
+  }
+  return redirect("/admin/buy");
+});
+route("GET", "/admin/otp", async ({ request, ctx }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  return renderPage(
+    request,
+    ctx.flash,
+    adminOtp({
+      requests: ctx.data.otpRequests.filter((o) => o.status !== "verified").sort(byNewest),
+      users: emailMap(ctx.data),
+      flash: ctx.flash
+    })
+  );
+});
+route("POST", "/admin/otp/:id/send", async ({ request, env, ctx, params }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const otp = ctx.data.otpRequests.find((o) => o.id === params.id);
+  if (otp && otp.status === "requested") {
+    otp.status = "sent";
+    otp.sentAt = now();
+    await saveState(env, ctx.data);
+    return go("/admin/otp", request, "success", "OTP request approved for " + otp.mobile + ". Waiting for the user.");
+  }
+  return redirect("/admin/otp");
+});
+route("GET", "/admin/upi", async ({ request, ctx }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  return renderPage(
+    request,
+    ctx.flash,
+    adminUpi({
+      accounts: ctx.data.upiAccounts.slice().sort(byNewest),
+      users: emailMap(ctx.data),
+      flash: ctx.flash
+    })
+  );
+});
+route("POST", "/admin/upi/:id/approve", async ({ request, env, ctx, params }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const upi = ctx.data.upiAccounts.find((u) => u.id === params.id);
+  if (upi && upi.otpVerified && upi.status !== "bound") {
+    upi.status = "bound";
+    upi.boundAt = now();
+    await saveState(env, ctx.data);
+    const user = userById(ctx.data, upi.userId);
+    return go("/admin/upi", request, "success", "UPI bound for " + (user ? user.email : upi.userId) + ".");
+  }
+  return redirect("/admin/upi");
+});
+route("POST", "/admin/upi/:id/fail", async ({ request, env, ctx, params }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const data = ctx.data;
+  const upi = data.upiAccounts.find((u) => u.id === params.id);
+  if (upi && upi.status !== "bound") {
+    upi.status = "failed";
+    upi.otpVerified = false;
+    upi.sellEnabled = false;
+    data.otpRequests.filter((o) => o.upiAccountId === upi.id).forEach((o) => {
+      o.status = "failed";
+    });
+    await saveState(env, data);
+    const user = userById(data, upi.userId);
+    return go(
+      "/admin/upi",
+      request,
+      "warn",
+      "UPI bind failed for " + (user ? user.email : upi.userId) + ". The user can bind again."
+    );
+  }
+  return redirect("/admin/upi");
+});
+route("GET", "/admin/sell", async ({ request, ctx }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const data = ctx.data;
+  const requests = data.sellRequests.filter((s) => s.status === "requested").sort(byNewest).map((s) => ({
+    request: s,
+    user: userById(data, s.userId),
+    upi: userUpi(data, s.userId)
+  })).filter((r) => r.user && r.upi);
+  return renderPage(
+    request,
+    ctx.flash,
+    adminSell({
+      requests,
+      orders: data.sellOrders.slice().sort(byNewest),
+      users: emailMap(data),
+      rate: data.settings.rate,
+      flash: ctx.flash
+    })
+  );
+});
+route("POST", "/admin/sell", async ({ request, env, ctx, form }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const data = ctx.data;
+  const user = userById(data, String(form.get("userId") || ""));
+  const amount = round2(Number(form.get("amount")));
+  if (!user || user.role !== "user") return go("/admin/sell", request, "error", "Choose a user.");
+  const upi = userUpi(data, user.id);
+  if (!upi || upi.status !== "bound" || !upi.sellEnabled) {
+    return go("/admin/sell", request, "error", "This user has no active sell.");
+  }
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return go("/admin/sell", request, "error", "Enter a valid amount.");
+  }
+  if (amount > Number(user.usdtBalance || 0)) {
+    return go("/admin/sell", request, "error", "Amount is more than the user balance.");
+  }
+  if (data.sellOrders.some((o) => o.userId === user.id && o.status === "pending")) {
+    return go("/admin/sell", request, "error", "This user already has a pending sell.");
+  }
+  const rate = data.settings.rate;
+  user.usdtBalance = round2(Number(user.usdtBalance) - amount);
+  data.sellOrders.push({
+    id: nextId(data, "SELL"),
+    userId: user.id,
+    usdtAmount: amount,
+    inrAmount: round2(amount * rate),
+    upiApp: upi.app,
+    upiId: upi.upiId,
+    mobile: upi.mobile,
+    status: "pending",
+    createdAt: now()
+  });
+  data.sellRequests.filter((s) => s.userId === user.id && s.status === "requested").forEach((s) => {
+    s.status = "placed";
+  });
+  await saveState(env, data);
+  return go("/admin/sell", request, "success", "Sell placed: " + amount + " USDT for " + user.email + ".");
+});
+route("POST", "/admin/sell/:id/success", async ({ request, env, ctx, params }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const order = ctx.data.sellOrders.find((o) => o.id === params.id);
+  if (order && order.status === "pending") {
+    order.status = "success";
+    order.decidedAt = now();
+    const upi = userUpi(ctx.data, order.userId);
+    if (upi) upi.sellEnabled = false;
+    await saveState(env, ctx.data);
+    return go("/admin/sell", request, "success", "Sell " + order.id + " marked success.");
+  }
+  return redirect("/admin/sell");
+});
+route("POST", "/admin/sell/:id/fail", async ({ request, env, ctx, params }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  const order = ctx.data.sellOrders.find((o) => o.id === params.id);
+  if (order && order.status === "pending") {
+    const user = userById(ctx.data, order.userId);
+    if (user) user.usdtBalance = round2(Number(user.usdtBalance || 0) + Number(order.usdtAmount));
+    order.status = "failed";
+    order.decidedAt = now();
+    await saveState(env, ctx.data);
+    return go("/admin/sell", request, "warn", "Sell " + order.id + " failed. " + order.usdtAmount + " USDT returned.");
+  }
+  return redirect("/admin/sell");
+});
+route("GET", "/admin/users", async ({ request, ctx }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;
+  return renderPage(
+    request,
+    ctx.flash,
+    adminUsers({
+      users: customerUsers(ctx.data).slice().sort(byNewest),
+      settings: ctx.data.settings,
+      flash: ctx.flash
+    })
+  );
+});
+route("POST", "/admin/users/:id/freeze", async ({ request, env, ctx, params, form }) => {
+  const denied = await guardAdmin(request, ctx);
+  if (denied) return denied;

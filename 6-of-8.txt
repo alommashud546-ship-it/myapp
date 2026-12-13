@@ -1,0 +1,426 @@
+  </div>
+  ${kv2([
+      ["Available", money(u.usdtBalance) + " USDT"],
+      ["Frozen", money(u.frozenBalance || 0) + " USDT"],
+      ["INR value", "\u20B9" + money(Number(u.usdtBalance || 0) * o.settings.rate)]
+    ])}
+  <form method="post" action="/admin/users/${esc(u.id)}/freeze" class="row">
+    <input type="number" name="amount" min="0.01" step="0.01" placeholder="Amount" class="code-input" required>
+    <button class="btn primary small-btn" type="submit">Freeze</button>
+    <button class="btn ghost small-btn" type="submit" formaction="/admin/users/${esc(u.id)}/release">Release</button>
+  </form>
+</article>`
+  ).join("") : '<p class="muted">No users yet.</p>';
+  return adminShell({
+    title: "Users",
+    path: "/admin/users",
+    flash: o.flash,
+    body: `<section class="card">
+  <h2>Users</h2>
+  <p class="muted">Freeze moves USDT from the user available balance to the frozen balance. Release moves it back.</p>
+  ${body}
+</section>`
+  });
+}
+function adminOtp(o) {
+  const requests = o.requests || [];
+  const body = requests.length ? requests.map(
+    (r) => `<article class="order">
+  <div class="card-head">
+    <div>
+      <b>${esc(r.mobile)}</b>
+      <p class="muted small">${esc(r.app)} \xB7 ${emailOf(o.users, r.userId)} \xB7 ${esc(fmtDate(r.createdAt))}</p>
+    </div>
+    ${badge2(r.status)}
+  </div>
+  ${r.status === "requested" ? `<form method="post" action="/admin/otp/${esc(r.id)}/send" class="row">
+    <button class="btn primary small-btn" type="submit">Send OTP</button>
+  </form>
+  <p class="muted small">Press Send OTP. No code is needed. The user enters any 4 to 8 digits.</p>` : `<p class="muted small">Approved \xB7 waiting for the user. Then press Success or Fail on the UPI page.</p>`}
+</article>`
+  ).join("") : '<p class="muted">No open OTP requests.</p>';
+  return adminShell({
+    title: "OTP",
+    path: "/admin/otp",
+    flash: o.flash,
+    body: `<section class="card">
+  <h2>OTP requests</h2>
+  <p class="muted">Press Send OTP. No code is needed. The user enters any 4 to 8 digits. Then press Success or Fail on the UPI page.</p>
+  ${body}
+</section>`
+  });
+}
+function adminUpi(o) {
+  const accounts = o.accounts || [];
+  const body = accounts.length ? accounts.map(
+    (a) => `<article class="order">
+  <div class="card-head">
+    <div>
+      <b>${esc(a.upiId)}</b>
+      <p class="muted small">${esc(a.app)} \xB7 ${esc(a.mobile)} \xB7 ${emailOf(o.users, a.userId)}</p>
+    </div>
+    ${badge2(a.status)}
+  </div>
+  ${kv2([
+      ["OTP", a.otpVerified ? "Verified" : "Not verified"],
+      ["User entered", a.userCode ? esc(a.userCode) : "\u2014"],
+      ["Sell", a.sellEnabled ? "On" : "Off"]
+    ])}
+  ${a.status !== "bound" ? `<div class="row">
+    ${a.otpVerified ? `<form method="post" action="/admin/upi/${esc(a.id)}/approve">
+      <button class="btn primary small-btn" type="submit">Success \u2014 bind UPI</button>
+    </form>` : ""}
+    <form method="post" action="/admin/upi/${esc(a.id)}/fail">
+      <button class="btn danger small-btn" type="submit">Fail \u2014 reject bind</button>
+    </form>
+  </div>` : ""}
+</article>`
+  ).join("") : '<p class="muted">No UPI binds yet.</p>';
+  return adminShell({
+    title: "UPI binds",
+    path: "/admin/upi",
+    flash: o.flash,
+    body: `<section class="card">
+  <h2>UPI binds</h2>
+  <p class="muted">Press Success to add the UPI after the OTP check. Press Fail to reject it; the user can bind again.</p>
+  ${body}
+</section>`
+  });
+}
+function adminSell(o) {
+  const requests = o.requests || [];
+  const orders = o.orders || [];
+  const requestHtml = requests.length ? requests.map(
+    (r) => `<article class="order">
+  <div class="card-head">
+    <div>
+      <b>${esc(r.user.email)}</b>
+      <p class="muted small">${esc(r.upi.app)} \xB7 ${esc(r.upi.upiId)} \xB7 ${esc(fmtDate(r.createdAt))}</p>
+    </div>
+    <span class="badge pending">requested</span>
+  </div>
+  ${kv2([
+      ["Balance", money(r.user.usdtBalance) + " USDT"],
+      ["Mobile", esc(r.upi.mobile)]
+    ])}
+  <form method="post" action="/admin/sell" class="row">
+    <input type="hidden" name="userId" value="${esc(r.user.id)}">
+    <input type="number" name="amount" min="0.01" step="0.01" value="${money(r.user.usdtBalance)}" class="code-input" required>
+    <button class="btn primary small-btn" type="submit">Place sell</button>
+  </form>
+  <p class="muted small">Payout: \u20B9${esc(o.rate)} per USDT.</p>
+</article>`
+  ).join("") : '<p class="muted">No sell requests.</p>';
+  const orderHtml = orders.length ? orders.map(
+    (od) => `<article class="order">
+  <div class="card-head">
+    <div>
+      <b>${money(od.usdtAmount)} USDT</b>
+      <p class="muted small">${esc(od.id)} \xB7 ${emailOf(o.users, od.userId)} \xB7 ${esc(fmtDate(od.createdAt))}</p>
+    </div>
+    ${badge2(od.status)}
+  </div>
+  ${kv2([
+      ["Payout", "\u20B9" + money(od.inrAmount)],
+      ["UPI", esc(od.upiApp) + " \xB7 " + esc(od.upiId)],
+      ["Mobile", esc(od.mobile)]
+    ])}
+  ${od.status === "pending" ? `<div class="row">
+    <form method="post" action="/admin/sell/${esc(od.id)}/success">
+      <button class="btn primary small-btn" type="submit">Success</button>
+    </form>
+    <form method="post" action="/admin/sell/${esc(od.id)}/fail">
+      <button class="btn danger small-btn" type="submit">Fail \u2014 return USDT</button>
+    </form>
+  </div>` : ""}
+</article>`
+  ).join("") : '<p class="muted">No sell orders yet.</p>';
+  return adminShell({
+    title: "Sell",
+    path: "/admin/sell",
+    flash: o.flash,
+    body: `<section class="card">
+  <h2>Sell requests</h2>
+  <p class="muted">Enter the amount. The USDT leaves the user wallet now and returns on fail.</p>
+  ${requestHtml}
+</section>
+<section class="card">
+  <h2>Sell orders</h2>
+  ${orderHtml}
+</section>`
+  });
+}
+function adminSettings(o) {
+  const v = o.values;
+  return adminShell({
+    title: "Settings",
+    path: "/admin/settings",
+    flash: o.flash,
+    body: `<section class="card">
+  <h2>Settings</h2>
+  <p class="muted">Change these values without touching the code. They apply to all users at once.</p>
+  ${o.error ? `<div class="flash flash-error">${esc(o.error)}</div>` : ""}
+  <form method="post" action="/admin/settings" class="form">
+    <label>Rate (\u20B9 per USDT)
+      <input type="number" name="rate" min="0.01" step="0.01" value="${esc(v.rate)}" required>
+    </label>
+    <label>Minimum buy (USDT)
+      <input type="number" name="minBuy" min="0.01" step="0.01" value="${esc(v.minBuy)}" required>
+    </label>
+    <label>Deposit address (BEP20)
+      <input type="text" name="depositAddress" value="${esc(v.depositAddress)}" maxlength="42" required>
+    </label>
+    <label>Network
+      <input type="text" name="network" value="${esc(v.network)}" maxlength="40" required>
+    </label>
+    <button class="btn primary" type="submit">Save settings</button>
+  </form>
+</section>
+<section class="card soft">
+  <h2>What users see now</h2>
+  ${kv2([
+      ["Rate", "\u20B9" + esc(v.rate) + " / USDT"],
+      ["Min buy", esc(v.minBuy) + " USDT"],
+      ["Network", esc(v.network)],
+      ["Address", `<span class="mono break">${esc(v.depositAddress)}</span>`]
+    ])}
+</section>`
+  });
+}
+
+// worker/index.js
+var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+function renderPage(request, flash, body, status = 200) {
+  const cookies = flash ? [clearCookie(request, "kk_flash")] : [];
+  return html(body, status, cookies);
+}
+function go(url, request, type, msg) {
+  return redirect(url, [flashCookie(request, type, msg)]);
+}
+function qrSvg(text) {
+  const qr = qrcode_default(0, "M");
+  qr.addData(text);
+  qr.make();
+  const n = qr.getModuleCount();
+  let path = "";
+  for (let r = 0; r < n; r += 1) {
+    for (let c = 0; c < n; c += 1) {
+      if (qr.isDark(r, c)) path += "M" + c + "," + r + "h1v1h-1z";
+    }
+  }
+  return '<svg viewBox="0 0 ' + n + " " + n + '" width="220" height="220" shape-rendering="crispEdges"><rect width="' + n + '" height="' + n + '" fill="#ffffff"/><path d="' + path + '" fill="#0b1220"/></svg>';
+}
+function userUpi(data, userId) {
+  return data.upiAccounts.find((u) => u.userId === userId) || null;
+}
+function activityFor(data, userId) {
+  const buys = data.buyOrders.filter((o) => o.userId === userId).map((o) => ({
+    id: o.id,
+    kind: "Buy",
+    amount: o.usdtAmount,
+    inr: o.inrAmount,
+    status: o.status,
+    createdAt: o.createdAt
+  }));
+  const sells = data.sellOrders.filter((o) => o.userId === userId).map((o) => ({
+    id: o.id,
+    kind: "Sell",
+    amount: o.usdtAmount,
+    inr: o.inrAmount,
+    status: o.status,
+    createdAt: o.createdAt
+  }));
+  return buys.concat(sells).sort(byNewest);
+}
+function emailMap(data) {
+  const map = {};
+  for (const u of data.users) map[u.id] = u.email;
+  return map;
+}
+function userById(data, id) {
+  return data.users.find((u) => u.id === id) || null;
+}
+function customerUsers(data) {
+  return data.users.filter((u) => u.role === "user");
+}
+var routes = [];
+function route(method, pattern, handler) {
+  routes.push({ method, parts: pattern.split("/").filter(Boolean), handler });
+}
+function matchRoute(method, pathname) {
+  const parts = pathname.split("/").filter(Boolean);
+  for (const r of routes) {
+    if (r.method !== method || r.parts.length !== parts.length) continue;
+    const params = {};
+    let ok = true;
+    for (let i = 0; i < r.parts.length; i += 1) {
+      const p = r.parts[i];
+      if (p.startsWith(":")) params[p.slice(1)] = decodeURIComponent(parts[i]);
+      else if (p !== parts[i]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return { handler: r.handler, params };
+  }
+  return null;
+}
+route("GET", "/", async ({ request, ctx }) => {
+  if (ctx.user) return redirect(ctx.user.role === "admin" ? "/admin" : "/app");
+  return renderPage(request, ctx.flash, landingPage(ctx.data.settings));
+});
+route("GET", "/login", async ({ request, ctx }) => {
+  if (ctx.user) return redirect(ctx.user.role === "admin" ? "/admin" : "/app");
+  return renderPage(request, ctx.flash, loginPage({ flash: ctx.flash, email: "" }));
+});
+route("POST", "/login", async ({ request, env, ctx, form }) => {
+  const email = String(form.get("email") || "").trim().toLowerCase();
+  const password = String(form.get("password") || "");
+  const user = ctx.data.users.find((u) => u.email === email);
+  if (!user || !await checkPassword(password, user.passwordHash)) {
+    return renderPage(
+      request,
+      ctx.flash,
+      loginPage({ error: "Wrong email or password.", email, flash: ctx.flash }),
+      401
+    );
+  }
+  const token = await signSession(user.id, ctx.secret);
+  return redirect(user.role === "admin" ? "/admin" : "/app", [
+    makeCookie(request, "kk_session", token, { maxAge: 7 * 24 * 60 * 60 })
+  ]);
+});
+route("GET", "/register", async ({ request, ctx }) => {
+  if (ctx.user) return redirect("/app");
+  return renderPage(request, ctx.flash, registerPage({ flash: ctx.flash, email: "" }));
+});
+route("POST", "/register", async ({ request, env, ctx, form }) => {
+  const email = String(form.get("email") || "").trim().toLowerCase();
+  const password = String(form.get("password") || "");
+  const confirm = String(form.get("confirm") || "");
+  const fail = (error) => renderPage(request, ctx.flash, registerPage({ error, email, flash: ctx.flash }), 400);
+  if (!EMAIL_RE.test(email)) return fail("Enter a valid email address.");
+  if (password.length < 6) return fail("Password must be at least 6 characters.");
+  if (password !== confirm) return fail("Passwords do not match.");
+  if (ctx.data.users.some((u) => u.email === email)) return fail("This email is already registered.");
+  const user = {
+    id: nextId(ctx.data, "U"),
+    email,
+    passwordHash: await hashPassword(password),
+    role: "user",
+    emailVerified: true,
+    usdtBalance: 0,
+    frozenBalance: 0,
+    createdAt: now()
+  };
+  ctx.data.users.push(user);
+  await saveState(env, ctx.data);
+  const token = await signSession(user.id, ctx.secret);
+  return redirect("/app", [
+    makeCookie(request, "kk_session", token, { maxAge: 7 * 24 * 60 * 60 }),
+    flashCookie(request, "success", "Account created. Welcome to KK Money.")
+  ]);
+});
+route("POST", "/logout", async ({ request }) => {
+  return redirect("/login", [clearCookie(request, "kk_session")]);
+});
+route("GET", "/app", async ({ request, ctx }) => {
+  if (!ctx.user) return redirect("/login");
+  return renderPage(
+    request,
+    ctx.flash,
+    dashboardPage({
+      user: ctx.user,
+      settings: ctx.data.settings,
+      activity: activityFor(ctx.data, ctx.user.id).slice(0, 5),
+      flash: ctx.flash
+    })
+  );
+});
+route("GET", "/history", async ({ request, ctx }) => {
+  if (!ctx.user) return redirect("/login");
+  return renderPage(
+    request,
+    ctx.flash,
+    historyPage({
+      user: ctx.user,
+      items: activityFor(ctx.data, ctx.user.id),
+      flash: ctx.flash
+    })
+  );
+});
+route("GET", "/support", async ({ request, ctx }) => {
+  if (!ctx.user) return redirect("/login");
+  return renderPage(request, ctx.flash, supportPage({ user: ctx.user, flash: ctx.flash }));
+});
+route("GET", "/buy", async ({ request, ctx }) => {
+  if (!ctx.user) return redirect("/login");
+  return renderPage(
+    request,
+    ctx.flash,
+    buyPage({ user: ctx.user, settings: ctx.data.settings, flash: ctx.flash })
+  );
+});
+route("POST", "/buy", async ({ request, ctx, form }) => {
+  if (!ctx.user) return redirect("/login");
+  const min = ctx.data.settings.minBuy;
+  const amount = round2(Number(form.get("amount")));
+  if (!Number.isFinite(amount) || amount < min) {
+    return renderPage(
+      request,
+      ctx.flash,
+      buyPage({
+        user: ctx.user,
+        settings: ctx.data.settings,
+        error: "Minimum buy amount is " + min + " USDT.",
+        flash: ctx.flash
+      }),
+      400
+    );
+  }
+  return redirect("/buy/pay?amount=" + amount);
+});
+route("GET", "/buy/pay", async ({ request, ctx, query }) => {
+  if (!ctx.user) return redirect("/login");
+  const min = ctx.data.settings.minBuy;
+  const amount = round2(Number(query.get("amount")));
+  if (!Number.isFinite(amount) || amount < min) return redirect("/buy");
+  return renderPage(
+    request,
+    ctx.flash,
+    buyPayPage({
+      user: ctx.user,
+      settings: ctx.data.settings,
+      amount,
+      qr: qrSvg(ctx.data.settings.depositAddress),
+      flash: ctx.flash
+    })
+  );
+});
+route("POST", "/buy/order", async ({ request, env, ctx, form }) => {
+  if (!ctx.user) return redirect("/login");
+  const min = ctx.data.settings.minBuy;
+  const amount = round2(Number(form.get("amount")));
+  const back = "/buy/pay?amount=" + (Number.isFinite(amount) && amount >= min ? amount : min);
+  if (!Number.isFinite(amount) || amount < min) {
+    return go("/buy", request, "error", "Minimum buy amount is " + min + " USDT.");
+  }
+  const txHash = String(form.get("txHash") || "").trim();
+  const file = form.get("screenshot");
+  if (!file || typeof file === "string" || !file.size) {
+    return go(back, request, "error", "Add a payment screenshot.");
+  }
+  const ext = (String(file.name || "jpg").split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 4) || "jpg";
+  const isImage = /^image\//.test(String(file.type || "")) || /^(jpe?g|png|webp|gif|heic|heif|bmp)$/.test(ext);
+  if (!isImage) {
+    return go(back, request, "error", "Only image files are allowed.");
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    return go(back, request, "error", "Screenshot must be under 10 MB.");
+  }
+  if (txHash.length < 10) {
+    return go(back, request, "error", "Enter a valid transaction hash.");
+  }
+  const key = "proof-" + Date.now() + "-" + randomHex(4) + "." + ext;
+  await env.FILES.put(key, await file.arrayBuffer(), {
+    httpMetadata: { contentType: file.type || "image/jpeg" }
